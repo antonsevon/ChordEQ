@@ -24,6 +24,7 @@ public:
     std::atomic<int> selectedChordIndex { 0 }; // 0..47 (Single Chords)
     std::atomic<int> selectedGroupIndex { 0 }; // 0..23 (12 Major + 12 Minor Scales)
     std::atomic<int> activeScaleDegree { 0 };  // 0..6 (Updated by incoming MIDI notes)
+    std::atomic<float> outputGain { -12.0f }; // Default -12 dB output gain
     
     ChordEQAudioProcessor();
     ~ChordEQAudioProcessor() override;

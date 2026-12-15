@@ -27,11 +27,11 @@ public:
 private:
     void populateChordDropdown();
     
-    // This reference is provided as a quick way for your editor to
-    // access the processor object that created it.
     ChordEQAudioProcessor& audioProcessor;
     juce::ComboBox modeSelector;
     juce::ComboBox chordSelector;
+    juce::Slider gainKnob;
+    juce::Label gainLabel;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ChordEQAudioProcessorEditor)
 };

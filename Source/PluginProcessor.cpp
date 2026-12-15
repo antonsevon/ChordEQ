@@ -265,7 +265,7 @@ void ChordEQAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
         filter.process(context);
     
     // Trims the output by -12 dB to prevent mixer peaking
-    buffer.applyGain(juce::Decibels::decibelsToGain(-12.0f));
+    buffer.applyGain(juce::Decibels::decibelsToGain(outputGain.load()));
 }
 
 //==============================================================================

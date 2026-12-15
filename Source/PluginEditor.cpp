@@ -36,12 +36,28 @@ ChordEQAudioProcessorEditor::ChordEQAudioProcessorEditor (ChordEQAudioProcessor&
         else
             audioProcessor.selectedGroupIndex.store(idx);
     };
+    
+    gainKnob.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+    gainKnob.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 64, 20);
+    gainKnob.setRange(-24.0, 12.0, 0.1);
+    gainKnob.setTextValueSuffix(" dB");
+    gainKnob.setValue(audioProcessor.outputGain.load(), juce::dontSendNotification);
+    
+    gainKnob.onValueChange = [this]
+    {
+        audioProcessor.outputGain.store(static_cast<float>(gainKnob.getValue()));
+    };
+    
+    gainLabel.setText("Output Gain", juce::dontSendNotification);
+    gainLabel.setJustificationType(juce::Justification::centred);
 
+    addAndMakeVisible(gainKnob);
+    addAndMakeVisible(gainLabel);
     addAndMakeVisible(modeSelector);
     addAndMakeVisible(chordSelector);
 
     populateChordDropdown();
-    setSize (320, 175);
+    setSize (320, 290);
 }
 
 ChordEQAudioProcessorEditor::~ChordEQAudioProcessorEditor()
@@ -104,4 +120,7 @@ void ChordEQAudioProcessorEditor::resized()
 {
     modeSelector.setBounds  (40, 50, getWidth() - 80, 32);
     chordSelector.setBounds (40, 94, getWidth() - 80, 32);
+    
+    gainLabel.setBounds(100, 142, getWidth() - 200, 20);
+    gainKnob.setBounds(110, 164, getWidth() - 200, 100);
 }
