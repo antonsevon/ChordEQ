@@ -1,0 +1,12 @@
+# macOS clutter
+.DS_Store
+
+# Xcode build outputs and user-specific window state
+Builds/*/build/
+*.xcuserstate
+xcuserdata/
+
+# Compiled binaries
+*.vst3
+*.component
+*.app
