@@ -5,17 +5,36 @@
 #include "PluginProcessor.h"
 
 //==============================================================================
-// Center EQ Curve Display showing the 7 resonant frequency peaks
+// Reactive Parametric EQ 2-style Analyzer: Live FFT Audio Waves + EQ Curve + 7 Band Nodes
 class EqCurveDisplay : public juce::Component
 {
 public:
     EqCurveDisplay (ChordEQAudioProcessor& p);
     void paint (juce::Graphics& g) override;
-    void refreshCurve();
+    void refreshDisplay();
 
 private:
+    void rebuildFilterCoefficients();
+    void processNextFFTBlock();
+
+    static float freqToNormX (float freqHz);
+    static float normXToFreq (float normX);
+    static float dbToY (float db, const juce::Rectangle<float>& plotArea);
+
     ChordEQAudioProcessor& audioProcessor;
     std::array<int, 7> notes {{ 60, 64, 67, 71, 76, 79, 83 }};
+    std::array<juce::dsp::IIR::Coefficients<float>::Ptr, 7> displayCoeffs;
+    double cachedSampleRate = 0.0;
+
+    // FFT Spectrum Analyzer
+    juce::dsp::FFT forwardFFT { ChordEQAudioProcessor::fftOrder };
+    juce::dsp::WindowingFunction<float> window {
+        ChordEQAudioProcessor::fftSize,
+        juce::dsp::WindowingFunction<float>::hann
+    };
+
+    static constexpr int numScopePoints = 220;
+    std::array<float, numScopePoints> scopeData {};
 };
 
 //==============================================================================

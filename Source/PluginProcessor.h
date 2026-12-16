@@ -46,6 +46,14 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     //==============================================================================
+    // FFT constants & lock-free audio-to-UI spectrum handoff
+    static constexpr int fftOrder = 11;             // 2^11 = 2048 samples
+    static constexpr int fftSize  = 1 << fftOrder;
+
+    std::array<float, fftSize * 2> fftData {};
+    std::atomic<bool> nextFFTBlockReady { false };
+    std::atomic<double> currentSampleRateAtomic { 44100.0 };
+
     // UI <-> Audio thread parameters
     std::atomic<int> selectedRoot { 0 };       // 0..11 (C through B)
     std::atomic<int> selectedScale { 0 };      // 0..5 (Maj, Min, Dom, Maj Pen, Min Pen, Dim)
@@ -64,6 +72,9 @@ private:
         juce::dsp::IIR::Coefficients<float>>;
 
     std::array<StereoFilter, 7> eqFilters;
+
+    std::array<float, fftSize> fifo {};
+    int fifoIndex = 0;
 
     // C4 (60) through B4 (71)
     const std::array<int, 12> rootNotes {{
@@ -121,6 +132,7 @@ private:
     int lastScale = -1;
     int lastExtension = -1;
 
+    void pushNextSampleIntoFifo (float sample) noexcept;
     void updateChordFilters();
     static void updatePeakAtomic (std::atomic<float>& target, float newPeak);
 

@@ -1,26 +1,127 @@
+#include <algorithm>
 #include <cmath>
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
 //==============================================================================
-// Center EQ Curve Display
+// Reactive Parametric EQ 2-style Analyzer
 EqCurveDisplay::EqCurveDisplay (ChordEQAudioProcessor& p)
     : audioProcessor (p)
 {
-    refreshCurve();
+    cachedSampleRate = audioProcessor.currentSampleRateAtomic.load();
+    rebuildFilterCoefficients();
 }
 
-void EqCurveDisplay::refreshCurve()
+float EqCurveDisplay::freqToNormX (float freqHz)
 {
+    constexpr float minFreq = 20.0f;
+    constexpr float maxFreq = 20000.0f;
+    const float clamped = juce::jlimit (minFreq, maxFreq, freqHz);
+    return std::log (clamped / minFreq) / std::log (maxFreq / minFreq);
+}
+
+float EqCurveDisplay::normXToFreq (float normX)
+{
+    constexpr float minFreq = 20.0f;
+    constexpr float maxFreq = 20000.0f;
+    const float clamped = juce::jlimit (0.0f, 1.0f, normX);
+    return minFreq * std::pow (maxFreq / minFreq, clamped);
+}
+
+float EqCurveDisplay::dbToY (float db, const juce::Rectangle<float>& plotArea)
+{
+    constexpr float minDb = -18.0f;
+    constexpr float maxDb = 24.0f;
+    const float norm = (juce::jlimit (minDb, maxDb, db) - minDb) / (maxDb - minDb);
+    return plotArea.getBottom() - norm * plotArea.getHeight();
+}
+
+void EqCurveDisplay::rebuildFilterCoefficients()
+{
+    const float qFactor = 40.0f;
+    const float gainFactor = juce::Decibels::decibelsToGain (18.0f);
+
+    for (size_t i = 0; i < 7; ++i)
+    {
+        const float freqHz = static_cast<float> (
+            juce::MidiMessage::getMidiNoteInHertz (notes[i]));
+        displayCoeffs[i] = juce::dsp::IIR::Coefficients<float>::makePeakFilter (
+            cachedSampleRate, freqHz, qFactor, gainFactor);
+    }
+}
+
+void EqCurveDisplay::processNextFFTBlock()
+{
+    if (! audioProcessor.nextFFTBlockReady.load())
+        return;
+
+    // Window the incoming 2048 audio samples and compute the frequency spectrum
+    window.multiplyWithWindowingTable (audioProcessor.fftData.data(),
+                                       ChordEQAudioProcessor::fftSize);
+    forwardFFT.performFrequencyOnlyForwardTransform (audioProcessor.fftData.data());
+
+    const double sr = cachedSampleRate;
+    constexpr int fftSize = ChordEQAudioProcessor::fftSize;
+
+    for (int i = 0; i < numScopePoints; ++i)
+    {
+        const float normX = static_cast<float> (i) / static_cast<float> (numScopePoints - 1);
+        const float freq  = normXToFreq (normX);
+
+        const float binFloat = freq * static_cast<float> (fftSize) / static_cast<float> (sr);
+        const int bin = juce::jlimit (1, fftSize / 2 - 1, static_cast<int> (binFloat));
+
+        const float mag = audioProcessor.fftData[static_cast<size_t> (bin)]
+                          / static_cast<float> (fftSize);
+        const float db = juce::Decibels::gainToDecibels (mag, -90.0f);
+        const float level = juce::jlimit (0.0f, 1.0f, (db + 84.0f) / 78.0f);
+
+        // Instant upward response, smooth decay tail
+        scopeData[static_cast<size_t> (i)] = (level > scopeData[static_cast<size_t> (i)])
+                                                 ? level
+                                                 : scopeData[static_cast<size_t> (i)] * 0.82f;
+    }
+
+    audioProcessor.nextFFTBlockReady.store (false);
+}
+
+void EqCurveDisplay::refreshDisplay()
+{
+    bool needsRepaint = false;
+
+    const double sr = audioProcessor.currentSampleRateAtomic.load();
     std::array<int, 7> latest {};
     for (size_t i = 0; i < 7; ++i)
         latest[i] = audioProcessor.activeNotes[i].load();
 
-    if (latest != notes)
+    if (latest != notes || std::abs (sr - cachedSampleRate) > 1.0)
     {
         notes = latest;
-        repaint();
+        cachedSampleRate = sr;
+        rebuildFilterCoefficients();
+        needsRepaint = true;
     }
+
+    if (audioProcessor.nextFFTBlockReady.load())
+    {
+        processNextFFTBlock();
+        needsRepaint = true;
+    }
+    else
+    {
+        // Continue smooth decay even when audio pauses
+        for (float& v : scopeData)
+        {
+            if (v > 0.002f)
+            {
+                v *= 0.85f;
+                needsRepaint = true;
+            }
+        }
+    }
+
+    if (needsRepaint)
+        repaint();
 }
 
 void EqCurveDisplay::paint (juce::Graphics& g)
@@ -32,56 +133,156 @@ void EqCurveDisplay::paint (juce::Graphics& g)
     g.setColour (juce::Colour (0xff2c2c36));
     g.drawRoundedRectangle (bounds.reduced (0.5f), 6.0f, 1.0f);
 
-    // Subtle octave grid lines (C4, C5, C6)
-    const float minMidi = 57.0f; // A3
-    const float maxMidi = 98.0f; // D7
-    const float baselineY = bounds.getBottom() - 22.0f;
-    const float peakMaxH  = bounds.getHeight() - 36.0f;
+    auto plot = bounds.reduced (8.0f, 18.0f);
+
+    // 1. Horizontal dB grid lines (+18, +12, +6, 0, -6, -12, -18 dB)
+    for (float db : { 18.0f, 12.0f, 6.0f, 0.0f, -6.0f, -12.0f, -18.0f })
+    {
+        const float y = dbToY (db, plot);
+        g.setColour (db == 0.0f ? juce::Colour (0xff353542) : juce::Colour (0xff1e1e26));
+        g.drawHorizontalLine (static_cast<int> (y), plot.getX(), plot.getRight());
+    }
+
+    // 2. Vertical frequency grid & octave markers (100Hz, C4, C5, C6, 2k, 10k)
+    g.setFont (9.5f);
+    for (float freq : { 100.0f, 1000.0f, 10000.0f })
+    {
+        const float x = plot.getX() + freqToNormX (freq) * plot.getWidth();
+        g.setColour (juce::Colour (0xff1e1e26));
+        g.drawVerticalLine (static_cast<int> (x), plot.getY(), plot.getBottom());
+
+        g.setColour (juce::Colour (0xff6b6b7b));
+        const juce::String label = (freq >= 1000.0f)
+                                       ? juce::String (static_cast<int> (freq / 1000.0f)) + "k"
+                                       : juce::String (static_cast<int> (freq));
+        g.drawText (label, static_cast<int> (x) - 14, static_cast<int> (plot.getBottom() + 2.0f),
+                    28, 12, juce::Justification::centred);
+    }
 
     for (int octaveC : { 60, 72, 84 })
     {
-        const float normX = (static_cast<float> (octaveC) - minMidi) / (maxMidi - minMidi);
-        const float x = bounds.getX() + normX * bounds.getWidth();
+        const float freq = static_cast<float> (juce::MidiMessage::getMidiNoteInHertz (octaveC));
+        const float x = plot.getX() + freqToNormX (freq) * plot.getWidth();
 
-        g.setColour (juce::Colour (0xff23232c));
-        g.drawVerticalLine (static_cast<int> (x), bounds.getY() + 6.0f, baselineY);
+        g.setColour (juce::Colour (0xff272732));
+        g.drawVerticalLine (static_cast<int> (x), plot.getY(), plot.getBottom());
 
-        g.setColour (juce::Colours::grey);
-        g.setFont (10.0f);
+        g.setColour (juce::Colour (0xff8c8c9e));
         g.drawText ("C" + juce::String (octaveC / 12 - 1),
-                    static_cast<int> (x) - 10, static_cast<int> (baselineY + 3.0f),
-                    20, 14, juce::Justification::centred);
+                    static_cast<int> (x) - 10, static_cast<int> (plot.getY() - 13.0f),
+                    20, 12, juce::Justification::centred);
     }
 
-    // Draw resonant EQ peak curve across the panel
-    juce::Path curve;
-    const int numPoints = static_cast<int> (bounds.getWidth());
+    // 3. Real-time Audio Waves (Parametric EQ 2-style vertical heat bars + filled wave)
+    juce::Path spectrumFill;
+    juce::Path spectrumLine;
+    const float colW = plot.getWidth() / static_cast<float> (numScopePoints);
 
-    for (int px = 0; px <= numPoints; ++px)
+    for (int i = 0; i < numScopePoints; ++i)
     {
-        const float normX = static_cast<float> (px) / static_cast<float> (numPoints);
-        const float midiPos = minMidi + normX * (maxMidi - minMidi);
+        const float normX = static_cast<float> (i) / static_cast<float> (numScopePoints - 1);
+        const float x = plot.getX() + normX * plot.getWidth();
+        const float level = scopeData[static_cast<size_t> (i)];
+        const float y = plot.getBottom() - level * plot.getHeight();
 
-        float response = 0.0f;
-        for (int note : notes)
+        if (level > 0.02f)
         {
-            const float dist = midiPos - static_cast<float> (note);
-            // Lorentzian bell approximating a high-Q peak filter
-            response += 1.0f / (1.0f + (dist * dist) * 2.2f);
+            // Vertical heat-glow column behind the EQ curve
+            g.setColour (juce::Colour (0xff5ce1e6).withAlpha (level * 0.22f));
+            g.fillRect (x - colW * 0.5f, plot.getY(), colW + 0.5f, plot.getHeight());
         }
 
-        response = juce::jmin (1.15f, response);
-        const float x = bounds.getX() + static_cast<float> (px);
-        const float y = baselineY - (response / 1.15f) * peakMaxH;
-
-        if (px == 0)
-            curve.startNewSubPath (x, y);
+        if (i == 0)
+        {
+            spectrumFill.startNewSubPath (x, plot.getBottom());
+            spectrumFill.lineTo (x, y);
+            spectrumLine.startNewSubPath (x, y);
+        }
         else
-            curve.lineTo (x, y);
+        {
+            spectrumFill.lineTo (x, y);
+            spectrumLine.lineTo (x, y);
+        }
     }
 
-    g.setColour (juce::Colour (0xff5ce1e6));
-    g.strokePath (curve, juce::PathStrokeType (1.8f));
+    spectrumFill.lineTo (plot.getRight(), plot.getBottom());
+    spectrumFill.closeSubPath();
+
+    g.setColour (juce::Colour (0xff5ce1e6).withAlpha (0.16f));
+    g.fillPath (spectrumFill);
+
+    g.setColour (juce::Colour (0xff5ce1e6).withAlpha (0.55f));
+    g.strokePath (spectrumLine, juce::PathStrokeType (1.1f));
+
+    // 4. Combined Biquad EQ Frequency Response Curve
+    juce::Path eqCurve;
+    const int numCurveSteps = static_cast<int> (plot.getWidth());
+
+    for (int px = 0; px <= numCurveSteps; ++px)
+    {
+        const float normX = static_cast<float> (px) / static_cast<float> (numCurveSteps);
+        const float freq  = normXToFreq (normX);
+
+        double totalMagnitude = 1.0;
+        for (size_t i = 0; i < 7; ++i)
+        {
+            if (displayCoeffs[i] != nullptr)
+                totalMagnitude *= displayCoeffs[i]->getMagnitudeForFrequency (freq, cachedSampleRate);
+        }
+
+        const float totalDb = static_cast<float> (
+            juce::Decibels::gainToDecibels (totalMagnitude, -18.0));
+        const float x = plot.getX() + static_cast<float> (px);
+        const float y = dbToY (totalDb, plot);
+
+        if (px == 0)
+            eqCurve.startNewSubPath (x, y);
+        else
+            eqCurve.lineTo (x, y);
+    }
+
+    g.setColour (juce::Colours::white.withAlpha (0.92f));
+    g.strokePath (eqCurve, juce::PathStrokeType (1.8f));
+
+    // 5. Seven Numbered Band Nodes (1..7) matching Fruity Parametric EQ 2's palette
+    const std::array<juce::uint32, 7> bandColors {{
+        0xffa855f7, // 1: Purple
+        0xffec4899, // 2: Pink
+        0xfff97316, // 3: Orange
+        0xffeab308, // 4: Yellow
+        0xff22c55e, // 5: Green
+        0xff06b6d4, // 6: Cyan
+        0xff3b82f6  // 7: Blue
+    }};
+
+    const float zeroDbY = dbToY (0.0f, plot);
+    g.setFont (9.0f);
+
+    for (size_t i = 0; i < 7; ++i)
+    {
+        const float freqHz = static_cast<float> (
+            juce::MidiMessage::getMidiNoteInHertz (notes[i]));
+        const float bx = plot.getX() + freqToNormX (freqHz) * plot.getWidth();
+        const float by = dbToY (18.0f, plot);
+
+        const juce::Colour bandCol (bandColors[i]);
+
+        // Subtle vertical stem from 0 dB line up to the band node
+        g.setColour (bandCol.withAlpha (0.35f));
+        g.drawVerticalLine (static_cast<int> (bx), by, zeroDbY);
+
+        // Node circle + band index number
+        const float radius = 6.5f;
+        juce::Rectangle<float> nodeRect (bx - radius, by - radius, radius * 2.0f, radius * 2.0f);
+
+        g.setColour (bandCol);
+        g.fillEllipse (nodeRect);
+
+        g.setColour (juce::Colours::white);
+        g.drawEllipse (nodeRect, 1.0f);
+        g.drawText (juce::String (static_cast<int> (i + 1)),
+                    nodeRect.toNearestInt(), juce::Justification::centred);
+    }
 }
 
 //==============================================================================
@@ -99,10 +300,9 @@ void StereoPeakMeter::refreshMeter()
     const float dbL = juce::Decibels::gainToDecibels (rawL, -48.0f);
     const float dbR = juce::Decibels::gainToDecibels (rawR, -48.0f);
 
-    const float normL = juce::jlimit (0.0f, 1.0f, (dbL + 48.0f) / 51.0f); // -48 dB to +3 dB
+    const float normL = juce::jlimit (0.0f, 1.0f, (dbL + 48.0f) / 51.0f);
     const float normR = juce::jlimit (0.0f, 1.0f, (dbR + 48.0f) / 51.0f);
 
-    // Fast attack, smooth release decay
     displayLevelL = (normL > displayLevelL) ? normL : displayLevelL * 0.86f;
     displayLevelR = (normR > displayLevelR) ? normR : displayLevelR * 0.86f;
 
@@ -177,7 +377,6 @@ bool ChordKeyboardComponent::isMidiNoteActive (int midiNote) const
 
 void ChordKeyboardComponent::paint (juce::Graphics& g)
 {
-    // 21 white keys across 3 octaves (C4..B6)
     const std::array<int, 21> whiteMidiNotes {{
         60, 62, 64, 65, 67, 69, 71,
         72, 74, 76, 77, 79, 81, 83,
@@ -209,7 +408,6 @@ void ChordKeyboardComponent::paint (juce::Graphics& g)
         }
     }
 
-    // 15 black keys across 3 octaves
     const std::array<int, 15> blackAfterWhiteIndex {{
         0, 1, 3, 4, 5,
         7, 8, 10, 11, 12,
@@ -307,7 +505,7 @@ ChordEQAudioProcessorEditor::ChordEQAudioProcessorEditor (ChordEQAudioProcessor&
     addAndMakeVisible (keyboardDisplay);
 
     startTimerHz (30);
-    setSize (460, 295);
+    setSize (540, 325);
 }
 
 ChordEQAudioProcessorEditor::~ChordEQAudioProcessorEditor()
@@ -325,7 +523,7 @@ void ChordEQAudioProcessorEditor::shiftRoot (int delta)
 
 void ChordEQAudioProcessorEditor::timerCallback()
 {
-    eqCurveDisplay.refreshCurve();
+    eqCurveDisplay.refreshDisplay();
     keyboardDisplay.refreshNotes();
     peakMeter.refreshMeter();
 }
@@ -344,13 +542,13 @@ void ChordEQAudioProcessorEditor::resized()
     scaleSelector.setBounds     (16,  52, 146, 28);
     extensionSelector.setBounds (16,  88, 146, 28);
 
-    // Center column: Live EQ Peak Curve
-    eqCurveDisplay.setBounds    (174, 16, 174, 158);
+    // Center column: Reactive Parametric EQ 2-style Analyzer
+    eqCurveDisplay.setBounds    (174, 16, 254, 188);
 
     // Right column: Gain Knob + Stereo Peak-o-meter
-    gainKnob.setBounds          (358, 12, 86, 82);
-    peakMeter.setBounds         (385, 100, 32, 74);
+    gainKnob.setBounds          (438, 12, 86, 82);
+    peakMeter.setBounds         (465, 102, 32, 102);
 
     // Bottom: 3-Octave Keyboard
-    keyboardDisplay.setBounds   (16, 188, getWidth() - 32, 92);
+    keyboardDisplay.setBounds   (16, 218, getWidth() - 32, 92);
 }

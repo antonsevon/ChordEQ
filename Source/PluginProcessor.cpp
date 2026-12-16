@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
@@ -89,6 +90,22 @@ void ChordEQAudioProcessor::changeProgramName (int index, const juce::String& ne
 }
 
 //==============================================================================
+void ChordEQAudioProcessor::pushNextSampleIntoFifo (float sample) noexcept
+{
+    if (fifoIndex == fftSize)
+    {
+        if (! nextFFTBlockReady.load())
+        {
+            std::fill (fftData.begin(), fftData.end(), 0.0f);
+            std::copy (fifo.begin(), fifo.end(), fftData.begin());
+            nextFFTBlockReady.store (true);
+        }
+        fifoIndex = 0;
+    }
+
+    fifo[static_cast<size_t> (fifoIndex++)] = sample;
+}
+
 void ChordEQAudioProcessor::updatePeakAtomic (std::atomic<float>& target, float newPeak)
 {
     float prev = target.load();
@@ -123,6 +140,7 @@ void ChordEQAudioProcessor::updateChordFilters()
 void ChordEQAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = sampleRate;
+    currentSampleRateAtomic.store (sampleRate);
 
     juce::dsp::ProcessSpec spec;
     spec.sampleRate = sampleRate;
@@ -135,6 +153,7 @@ void ChordEQAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
         filter.reset();
     }
 
+    fifoIndex = 0;
     lastRoot = -1;
 }
 
@@ -194,14 +213,22 @@ void ChordEQAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
 
     buffer.applyGain (juce::Decibels::decibelsToGain (outputGain.load()));
 
-    // Measure post-gain stereo peaks for the UI Peak-o-meter
-    const int numSamples = buffer.getNumSamples();
-    if (buffer.getNumChannels() > 0)
+    // Feed post-EQ audio into the FFT ring buffer & measure stereo peaks
+    const int numSamples  = buffer.getNumSamples();
+    const int numChannels = buffer.getNumChannels();
+
+    if (numChannels > 0)
     {
+        const auto* left = buffer.getReadPointer (0);
+        const auto* right = (numChannels > 1) ? buffer.getReadPointer (1) : left;
+
+        for (int s = 0; s < numSamples; ++s)
+            pushNextSampleIntoFifo (0.5f * (left[s] + right[s]));
+
         const float magL = buffer.getMagnitude (0, 0, numSamples);
         updatePeakAtomic (peakLevelL, magL);
 
-        const float magR = (buffer.getNumChannels() > 1)
+        const float magR = (numChannels > 1)
                                ? buffer.getMagnitude (1, 0, numSamples)
                                : magL;
         updatePeakAtomic (peakLevelR, magR);
