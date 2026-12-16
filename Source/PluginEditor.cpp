@@ -9,6 +9,7 @@ EqCurveDisplay::EqCurveDisplay (ChordEQAudioProcessor& p)
     : audioProcessor (p)
 {
     cachedSampleRate = audioProcessor.currentSampleRateAtomic.load();
+    cachedPeakGain = audioProcessor.peakGainDb.load();
     rebuildFilterCoefficients();
 }
 
@@ -39,7 +40,7 @@ float EqCurveDisplay::dbToY (float db, const juce::Rectangle<float>& plotArea)
 void EqCurveDisplay::rebuildFilterCoefficients()
 {
     const float qFactor = 40.0f;
-    const float gainFactor = juce::Decibels::decibelsToGain (18.0f);
+    const float gainFactor = juce::Decibels::decibelsToGain (cachedPeakGain);
 
     for (size_t i = 0; i < 7; ++i)
     {
@@ -90,14 +91,17 @@ void EqCurveDisplay::refreshDisplay()
     bool needsRepaint = false;
 
     const double sr = audioProcessor.currentSampleRateAtomic.load();
+    const float peakDb = audioProcessor.peakGainDb.load();
+    
     std::array<int, 7> latest {};
     for (size_t i = 0; i < 7; ++i)
         latest[i] = audioProcessor.activeNotes[i].load();
 
-    if (latest != notes || std::abs (sr - cachedSampleRate) > 1.0)
+    if (latest != notes || std::abs (sr - cachedSampleRate) > 1.0 || peakDb != cachedPeakGain)
     {
         notes = latest;
         cachedSampleRate = sr;
+        cachedPeakGain = peakDb;
         rebuildFilterCoefficients();
         needsRepaint = true;
     }
@@ -135,7 +139,7 @@ void EqCurveDisplay::paint (juce::Graphics& g)
 
     auto plot = bounds.reduced (8.0f, 18.0f);
 
-    // 1. Horizontal dB grid lines (+18, +12, +6, 0, -6, -12, -18 dB)
+    // Horizontal dB grid lines (+18, +12, +6, 0, -6, -12, -18 dB)
     for (float db : { 18.0f, 12.0f, 6.0f, 0.0f, -6.0f, -12.0f, -18.0f })
     {
         const float y = dbToY (db, plot);
@@ -143,7 +147,7 @@ void EqCurveDisplay::paint (juce::Graphics& g)
         g.drawHorizontalLine (static_cast<int> (y), plot.getX(), plot.getRight());
     }
 
-    // 2. Vertical frequency grid & octave markers (100Hz, C4, C5, C6, 2k, 10k)
+    // Vertical frequency grid & octave markers (100Hz, C4, C5, C6, 2k, 10k)
     g.setFont (9.5f);
     for (float freq : { 100.0f, 1000.0f, 10000.0f })
     {
@@ -173,7 +177,7 @@ void EqCurveDisplay::paint (juce::Graphics& g)
                     20, 12, juce::Justification::centred);
     }
 
-    // 3. Real-time Audio Waves (Parametric EQ 2-style vertical heat bars + filled wave)
+    // Real-time Audio Waves (Parametric EQ 2-style vertical heat bars + filled wave)
     juce::Path spectrumFill;
     juce::Path spectrumLine;
     const float colW = plot.getWidth() / static_cast<float> (numScopePoints);
@@ -214,7 +218,7 @@ void EqCurveDisplay::paint (juce::Graphics& g)
     g.setColour (juce::Colour (0xff5ce1e6).withAlpha (0.55f));
     g.strokePath (spectrumLine, juce::PathStrokeType (1.1f));
 
-    // 4. Combined Biquad EQ Frequency Response Curve
+    // Combined Biquad EQ Frequency Response Curve
     juce::Path eqCurve;
     const int numCurveSteps = static_cast<int> (plot.getWidth());
 
@@ -244,7 +248,7 @@ void EqCurveDisplay::paint (juce::Graphics& g)
     g.setColour (juce::Colours::white.withAlpha (0.92f));
     g.strokePath (eqCurve, juce::PathStrokeType (1.8f));
 
-    // 5. Seven Numbered Band Nodes (1..7) matching Fruity Parametric EQ 2's palette
+    // Seven Numbered Band Nodes (1..7) matching Fruity Parametric EQ 2's palette
     const std::array<juce::uint32, 7> bandColors {{
         0xffa855f7, // 1: Purple
         0xffec4899, // 2: Pink
@@ -263,7 +267,7 @@ void EqCurveDisplay::paint (juce::Graphics& g)
         const float freqHz = static_cast<float> (
             juce::MidiMessage::getMidiNoteInHertz (notes[i]));
         const float bx = plot.getX() + freqToNormX (freqHz) * plot.getWidth();
-        const float by = dbToY (18.0f, plot);
+        const float by = dbToY (cachedPeakGain, plot);
 
         const juce::Colour bandCol (bandColors[i]);
 
@@ -447,7 +451,7 @@ ChordEQAudioProcessorEditor::ChordEQAudioProcessorEditor (ChordEQAudioProcessor&
       peakMeter (p),
       keyboardDisplay (p)
 {
-    // 1. Root Note Chooser + < > buttons
+    // Root Note Chooser + < > buttons
     rootSelector.addItemList (juce::StringArray {
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
     }, 1);
@@ -461,7 +465,7 @@ ChordEQAudioProcessorEditor::ChordEQAudioProcessorEditor (ChordEQAudioProcessor&
     prevRootButton.onClick = [this] { shiftRoot (-1); };
     nextRootButton.onClick = [this] { shiftRoot (+1); };
 
-    // 2. Scale / Chord Quality Chooser
+    // Scale / Chord Quality Chooser
     scaleSelector.addItemList (juce::StringArray {
         "Maj", "Min", "Dom", "Maj Pen", "Min Pen", "Dim"
     }, 1);
@@ -472,7 +476,7 @@ ChordEQAudioProcessorEditor::ChordEQAudioProcessorEditor (ChordEQAudioProcessor&
         audioProcessor.selectedScale.store (scaleSelector.getSelectedId() - 1);
     };
 
-    // 3. Extension Chooser (Basic, 7th, 9th, 11th)
+    // Extension Chooser (Basic, 7th, 9th, 11th)
     extensionSelector.addItemList (juce::StringArray {
         "Basic", "7th", "9th", "11th"
     }, 1);
@@ -483,16 +487,33 @@ ChordEQAudioProcessorEditor::ChordEQAudioProcessorEditor (ChordEQAudioProcessor&
         audioProcessor.selectedExtension.store (extensionSelector.getSelectedId() - 1);
     };
 
-    // 4. Gain Knob (0.0 dB default)
+    // Gain Knob (showing 0.0 dB (actually -12.0dB) default)
     gainKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     gainKnob.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, 18);
-    gainKnob.setRange (-24.0, 12.0, 0.1);
+    gainKnob.setRange (-24.0, 24.0, 0.1);
+    gainKnob.setDoubleClickReturnValue(true, 0.0);
     gainKnob.setTextValueSuffix (" dB");
     gainKnob.setValue (audioProcessor.outputGain.load(), juce::dontSendNotification);
     gainKnob.onValueChange = [this]
     {
         audioProcessor.outputGain.store (static_cast<float> (gainKnob.getValue()));
     };
+    
+    // Peak knob
+    peakKnob.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+    peakKnob.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 64, 18);
+    peakKnob.setRange (0.0, 24.0, 0.1);
+    peakKnob.setDoubleClickReturnValue(true, 18.0);
+    peakKnob.setTextValueSuffix (" dB");
+    peakKnob.setValue (audioProcessor.peakGainDb.load(), juce::dontSendNotification);
+    peakKnob.onValueChange = [this]
+    {
+        audioProcessor.peakGainDb.store (static_cast<float> (peakKnob.getValue()));
+    };
+    
+    peakLabel.setText("Peak Heigth", juce::dontSendNotification);
+    peakLabel.setJustificationType(juce::Justification::centred);
+    
 
     addAndMakeVisible (rootSelector);
     addAndMakeVisible (prevRootButton);
@@ -503,6 +524,8 @@ ChordEQAudioProcessorEditor::ChordEQAudioProcessorEditor (ChordEQAudioProcessor&
     addAndMakeVisible (gainKnob);
     addAndMakeVisible (peakMeter);
     addAndMakeVisible (keyboardDisplay);
+    addAndMakeVisible (peakKnob);
+    addAndMakeVisible (peakLabel);
 
     startTimerHz (30);
     setSize (540, 325);
@@ -535,12 +558,15 @@ void ChordEQAudioProcessorEditor::paint (juce::Graphics& g)
 
 void ChordEQAudioProcessorEditor::resized()
 {
-    // Left column: Root (+ < >), Scale/Quality, Extension
+    // Left column: Root (+ < >), Scale/Quality, Extension, Peak Knob
     rootSelector.setBounds      (16,  16, 86, 28);
     prevRootButton.setBounds    (106, 16, 26, 28);
     nextRootButton.setBounds    (136, 16, 26, 28);
     scaleSelector.setBounds     (16,  52, 146, 28);
     extensionSelector.setBounds (16,  88, 146, 28);
+    
+    peakKnob.setBounds          (46, 138, 86, 72);
+    peakLabel.setBounds         (16, 122, 146, 16);
 
     // Center column: Reactive Parametric EQ 2-style Analyzer
     eqCurveDisplay.setBounds    (174, 16, 254, 188);
@@ -548,6 +574,7 @@ void ChordEQAudioProcessorEditor::resized()
     // Right column: Gain Knob + Stereo Peak-o-meter
     gainKnob.setBounds          (438, 12, 86, 82);
     peakMeter.setBounds         (465, 102, 32, 102);
+    
 
     // Bottom: 3-Octave Keyboard
     keyboardDisplay.setBounds   (16, 218, getWidth() - 32, 92);

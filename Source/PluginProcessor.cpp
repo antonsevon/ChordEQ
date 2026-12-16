@@ -115,7 +115,7 @@ void ChordEQAudioProcessor::updatePeakAtomic (std::atomic<float>& target, float 
 void ChordEQAudioProcessor::updateChordFilters()
 {
     const float qFactor = 40.0f;
-    const float gainFactor = juce::Decibels::decibelsToGain (18.0f);
+    const float gainFactor = juce::Decibels::decibelsToGain (peakGainDb.load());
 
     const size_t rootIdx  = static_cast<size_t> (juce::jlimit (0, 11, selectedRoot.load()));
     const size_t scaleIdx = static_cast<size_t> (juce::jlimit (0, 5,  selectedScale.load()));
@@ -196,13 +196,15 @@ void ChordEQAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     const int rootIdx  = selectedRoot.load();
     const int scaleIdx = selectedScale.load();
     const int extIdx   = selectedExtension.load();
+    const float peakGain = peakGainDb.load();
 
-    if (rootIdx != lastRoot || scaleIdx != lastScale || extIdx != lastExtension)
+    if (rootIdx != lastRoot || scaleIdx != lastScale || extIdx != lastExtension || peakGain != lastPeakGain)
     {
         updateChordFilters();
         lastRoot = rootIdx;
         lastScale = scaleIdx;
         lastExtension = extIdx;
+        lastPeakGain = peakGain;
     }
 
     juce::dsp::AudioBlock<float> block (buffer);
@@ -211,7 +213,7 @@ void ChordEQAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     for (auto& filter : eqFilters)
         filter.process (context);
 
-    buffer.applyGain (juce::Decibels::decibelsToGain (outputGain.load()));
+    buffer.applyGain (juce::Decibels::decibelsToGain (outputGain.load() - 12.0f));
 
     // Feed post-EQ audio into the FFT ring buffer & measure stereo peaks
     const int numSamples  = buffer.getNumSamples();

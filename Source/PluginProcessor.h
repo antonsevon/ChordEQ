@@ -45,9 +45,8 @@ public:
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
-    //==============================================================================
     // FFT constants & lock-free audio-to-UI spectrum handoff
-    static constexpr int fftOrder = 11;             // 2^11 = 2048 samples
+    static constexpr int fftOrder = 11; // 2^11 = 2048 samples
     static constexpr int fftSize  = 1 << fftOrder;
 
     std::array<float, fftSize * 2> fftData {};
@@ -55,10 +54,11 @@ public:
     std::atomic<double> currentSampleRateAtomic { 44100.0 };
 
     // UI <-> Audio thread parameters
-    std::atomic<int> selectedRoot { 0 };       // 0..11 (C through B)
-    std::atomic<int> selectedScale { 0 };      // 0..5 (Maj, Min, Dom, Maj Pen, Min Pen, Dim)
-    std::atomic<int> selectedExtension { 1 };  // 0..3 (Basic, 7th, 9th, 11th)
-    std::atomic<float> outputGain { 0.0f };    // Output gain in dB
+    std::atomic<int> selectedRoot { 0 }; // 0..11 (C through B)
+    std::atomic<int> selectedScale { 0 }; // 0..5 (Maj, Min, Dom, Maj Pen, Min Pen, Dim)
+    std::atomic<int> selectedExtension { 1 }; // 0..3 (Basic, 7th, 9th, 11th)
+    std::atomic<float> outputGain { 0.0f }; // Output gain in dB
+    std::atomic<float> peakGainDb { 18.0f }; // Peak height in dB
 
     // Live metering & keyboard highlights
     std::atomic<float> peakLevelL { 0.0f };
@@ -131,6 +131,7 @@ private:
     int lastRoot = -1;
     int lastScale = -1;
     int lastExtension = -1;
+    float lastPeakGain = -1.0f; 
 
     void pushNextSampleIntoFifo (float sample) noexcept;
     void updateChordFilters();

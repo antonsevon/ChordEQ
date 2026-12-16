@@ -17,6 +17,7 @@ private:
     void rebuildFilterCoefficients();
     void processNextFFTBlock();
 
+    float cachedPeakGain = -1.0f;
     static float freqToNormX (float freqHz);
     static float normXToFreq (float normX);
     static float dbToY (float db, const juce::Rectangle<float>& plotArea);
@@ -91,6 +92,10 @@ private:
     juce::TextButton nextRootButton { ">" };
     juce::ComboBox scaleSelector;
     juce::ComboBox extensionSelector;
+    
+    // EQ band height control
+    juce::Slider peakKnob;
+    juce::Label peakLabel;
 
     // Center & Right controls
     EqCurveDisplay eqCurveDisplay;
